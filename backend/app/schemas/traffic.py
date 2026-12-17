@@ -23,3 +23,8 @@ class SystemStats(BaseModel):
     total_attacks: int
     critical_alerts: int
     active_threats: int
+
+class TrafficHistoryPoint(BaseModel):
+    time: str
+    packets: int
+    attacks: int

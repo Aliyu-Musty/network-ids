@@ -14,13 +14,30 @@ class NetworkSniffer:
         self.is_running = False
         self.thread = None
         self.callbacks = []
+        self.packet_callbacks = []
 
     def register_callback(self, callback):
         """Register a callback function to receive alerts."""
         self.callbacks.append(callback)
 
+    def register_packet_callback(self, callback):
+        """Register a callback function to receive raw packet metadata."""
+        self.packet_callbacks.append(callback)
+
     def _packet_handler(self, packet):
         try:
+            if packet.haslayer("IP"):
+                ip_layer = packet["IP"]
+                proto_map = {6: "TCP", 17: "UDP", 1: "ICMP"}
+                pkt_meta = {
+                    "src_ip": ip_layer.src,
+                    "dst_ip": ip_layer.dst,
+                    "protocol": proto_map.get(ip_layer.proto, str(ip_layer.proto)),
+                    "packet_length": len(packet),
+                }
+                for pcb in self.packet_callbacks:
+                    pcb(pkt_meta)
+
             alert = detection_engine.process_packet(packet)
             if alert:
                 for cb in self.callbacks:

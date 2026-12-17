@@ -15,28 +15,33 @@ const Dashboard = () => {
   });
 
   const [alerts, setAlerts] = useState([]);
-  const [chartData, setChartData] = useState([
-    { time: '12:00', packets: 400, attacks: 2 },
-    { time: '12:05', packets: 520, attacks: 5 },
-    { time: '12:10', packets: 600, attacks: 1 },
-    { time: '12:15', packets: 750, attacks: 8 },
-    { time: '12:20', packets: 820, attacks: 3 },
-  ]);
+  const [chartData, setChartData] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
-    // Fetch initial stats and recent alerts
+    // Fetch stats, traffic history, and recent alerts
     const fetchData = async () => {
       try {
-        const statsRes = await api.get('/traffic/stats');
+        setError(null);
+        const [statsRes, historyRes, alertsRes] = await Promise.all([
+          api.get('/traffic/stats'),
+          api.get('/traffic/history'),
+          api.get('/alerts/?limit=10'),
+        ]);
         setStats(statsRes.data);
-
-        const alertsRes = await api.get('/alerts/?limit=10');
+        setChartData(historyRes.data);
         setAlerts(alertsRes.data);
       } catch (err) {
         console.error('Failed to load dashboard data:', err);
+        setError('Failed to load live dashboard data.');
+      } finally {
+        setLoading(false);
       }
     };
     fetchData();
+
+    const intervalId = setInterval(fetchData, 10000);
 
     // Connect to WebSocket for live incoming alerts
     const socket = new LiveAlertSocket((newAlert) => {
@@ -45,13 +50,17 @@ const Dashboard = () => {
         setStats((prev) => ({
           ...prev,
           total_attacks: prev.total_attacks + 1,
+          active_threats: prev.active_threats + 1,
           critical_alerts: newAlert.severity === 'CRITICAL' ? prev.critical_alerts + 1 : prev.critical_alerts,
         }));
       }
     });
 
     socket.connect();
-    return () => socket.disconnect();
+    return () => {
+      clearInterval(intervalId);
+      socket.disconnect();
+    };
   }, []);
 
   return (
@@ -87,7 +96,9 @@ const Dashboard = () => {
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-base font-semibold text-slate-200">Live Traffic & Threat Volume</h2>
-          <span className="text-xs text-slate-500">Flow window: 5s intervals</span>
+          <span className="text-xs text-slate-500">
+            {loading ? 'Loading...' : error ? error : '5m intervals (last 60m)'}
+          </span>
         </div>
         <LiveTrafficChart data={chartData} />
       </div>
