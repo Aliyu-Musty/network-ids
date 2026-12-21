@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime
+from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey
 from datetime import datetime
 from app.core.database import Base
 
@@ -17,3 +17,4 @@ class AttackAlert(Base):
     protocol = Column(String(10), nullable=False)
     packet_count = Column(Integer, default=1)
     description = Column(String(255), nullable=True)
+    session_id = Column(Integer, ForeignKey("monitoring_sessions.id"), nullable=True, index=True)

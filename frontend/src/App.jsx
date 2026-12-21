@@ -7,6 +7,7 @@ import Sidebar from './components/Sidebar';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import AlertsHistory from './pages/AlertsHistory';
+import TrafficAnalytics from './pages/TrafficAnalytics';
 import Settings from './pages/Settings';
 
 const AppLayout = ({ children }) => (
@@ -43,6 +44,16 @@ function App() {
               <ProtectedRoute>
                 <AppLayout>
                   <AlertsHistory />
+                </AppLayout>
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/analytics"
+            element={
+              <ProtectedRoute>
+                <AppLayout>
+                  <TrafficAnalytics />
                 </AppLayout>
               </ProtectedRoute>
             }

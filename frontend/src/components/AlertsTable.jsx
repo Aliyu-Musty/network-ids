@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatLagosTime } from '../utils/time';
 
 const AlertsTable = ({ alerts = [] }) => {
   const getSeverityBadge = (severity) => {
@@ -39,7 +40,7 @@ const AlertsTable = ({ alerts = [] }) => {
             alerts.map((alert, idx) => (
               <tr key={alert.id || idx} className="hover:bg-slate-800/40 transition">
                 <td className="px-4 py-3 text-xs text-slate-400">
-                  {alert.timestamp ? new Date(alert.timestamp).toLocaleTimeString() : 'Just now'}
+                  {alert.timestamp ? formatLagosTime(alert.timestamp, true) : 'Just now'}
                 </td>
                 <td className="px-4 py-3 font-medium text-slate-200">
                   {alert.attack_type}

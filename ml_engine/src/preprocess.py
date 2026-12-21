@@ -1,12 +1,37 @@
 """
 Data Preprocessing Pipeline for Network Intrusion Detection Datasets (e.g. CIC-IDS2017 / NSL-KDD).
 """
+import glob
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler, LabelEncoder
 import joblib
 import os
+
+CICIDS2017_COLUMN_MAP = {
+    "Flow Duration": "flow_duration",
+    "Total Fwd Packets": "total_fwd_packets",
+    "Total Backward Packets": "total_bwd_packets",
+    "Total Length of Fwd Packets": "total_len_fwd_packets",
+    "Total Length of Bwd Packets": "total_len_bwd_packets",
+    "Fwd Packet Length Max": "fwd_packet_length_max",
+    "Fwd Packet Length Min": "fwd_packet_length_min",
+    "Fwd Packet Length Mean": "fwd_packet_length_mean",
+    "Flow Bytes/s": "flow_bytes_per_s",
+    "Flow Packets/s": "flow_packets_per_s",
+    "Packet Length Mean": "packet_length_mean",
+    "Packet Length Std": "packet_length_std",
+    "FIN Flag Count": "fin_flag_count",
+    "SYN Flag Count": "syn_flag_count",
+    "RST Flag Count": "rst_flag_count",
+    "PSH Flag Count": "psh_flag_count",
+    "ACK Flag Count": "ack_flag_count",
+    "URG Flag Count": "urg_flag_count",
+    "Down/Up Ratio": "down_up_ratio",
+    "Average Packet Size": "average_packet_size",
+    "Label": "label",
+}
 
 FEATURE_COLUMNS = [
     "flow_duration",
@@ -50,7 +75,22 @@ def preprocess_dataset(
     and returns train/test splits while saving the scaler and encoder.
     """
     os.makedirs(output_dir, exist_ok=True)
-    df = pd.read_csv(csv_path)
+    if os.path.isdir(csv_path):
+        csv_files = sorted(glob.glob(os.path.join(csv_path, "**", "*.csv"), recursive=True))
+        if not csv_files:
+            raise FileNotFoundError(f"No CSV files found in {csv_path}")
+        dfs = []
+        for f in csv_files:
+            chunk = pd.read_csv(f)
+            chunk.columns = [c.strip() for c in chunk.columns]
+            chunk = chunk.rename(columns=CICIDS2017_COLUMN_MAP)
+            dfs.append(chunk[FEATURE_COLUMNS + [target_column]])
+        df = pd.concat(dfs, ignore_index=True)
+    else:
+        df = pd.read_csv(csv_path)
+        df.columns = [c.strip() for c in df.columns]
+        df = df.rename(columns=CICIDS2017_COLUMN_MAP)
+
     df = clean_data(df)
 
     X = df[FEATURE_COLUMNS]

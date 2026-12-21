@@ -18,16 +18,26 @@ class DetectionEngine:
     def process_packet(self, packet):
         """
         Extracts features from packet flow, runs XGBoost classification,
-        and returns detection alert dictionary if malicious activity is spotted.
+        and returns detection alert dictionary if flow finished.
         """
         metadata, features = self.extractor.process_packet(packet)
         if metadata and features:
             prediction = self.predictor.predict(features)
-            result = {
+            return {
                 **metadata,
                 **prediction
             }
-            return result
         return None
+
+    def process_expired_flows(self):
+        """Classifies any idle flows that have timed out."""
+        alerts = []
+        for metadata, features in self.extractor.flush_expired_flows():
+            prediction = self.predictor.predict(features)
+            alerts.append({
+                **metadata,
+                **prediction
+            })
+        return alerts
 
 detection_engine = DetectionEngine()

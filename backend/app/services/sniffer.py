@@ -3,6 +3,7 @@ Network Sniffer Service: Uses Scapy to capture live packets in a background thre
 """
 import threading
 import logging
+import time
 from typing import Optional
 from app.services.detector import detection_engine
 
@@ -13,6 +14,7 @@ class NetworkSniffer:
         self.interface = interface
         self.is_running = False
         self.thread = None
+        self.flush_thread = None
         self.callbacks = []
         self.packet_callbacks = []
 
@@ -59,11 +61,23 @@ class NetworkSniffer:
             logger.error(f"Failed to start sniffer: {e}")
             self.is_running = False
 
+    def _run_flush_loop(self):
+        while self.is_running:
+            time.sleep(5.0)
+            try:
+                for alert in detection_engine.process_expired_flows():
+                    for cb in self.callbacks:
+                        cb(alert)
+            except Exception as e:
+                logger.error(f"Error flushing expired flows: {e}")
+
     def start(self):
         if not self.is_running:
             self.is_running = True
             self.thread = threading.Thread(target=self._run_sniff, daemon=True)
             self.thread.start()
+            self.flush_thread = threading.Thread(target=self._run_flush_loop, daemon=True)
+            self.flush_thread.start()
 
     def stop(self):
         self.is_running = False

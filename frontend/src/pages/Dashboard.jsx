@@ -4,6 +4,7 @@ import LiveTrafficChart from '../components/LiveTrafficChart';
 import AlertsTable from '../components/AlertsTable';
 import { LiveAlertSocket } from '../services/websocket';
 import api from '../services/api';
+import { formatLagosTime } from '../utils/time';
 import { ShieldCheck, AlertOctagon, Activity, Radio } from 'lucide-react';
 
 const Dashboard = () => {
@@ -27,10 +28,15 @@ const Dashboard = () => {
         const [statsRes, historyRes, alertsRes] = await Promise.all([
           api.get('/traffic/stats'),
           api.get('/traffic/history'),
-          api.get('/alerts/?limit=10'),
+          api.get('/alerts/?limit=10&current_session_only=true'),
         ]);
         setStats(statsRes.data);
-        setChartData(historyRes.data);
+        setChartData(
+          (historyRes.data || []).map((point) => ({
+            ...point,
+            time: formatLagosTime(point.time, false),
+          }))
+        );
         setAlerts(alertsRes.data);
       } catch (err) {
         console.error('Failed to load dashboard data:', err);
@@ -45,16 +51,17 @@ const Dashboard = () => {
 
     // Connect to WebSocket for live incoming alerts
     const socket = new LiveAlertSocket((newAlert) => {
-      setAlerts((prev) => [newAlert, ...prev.slice(0, 19)]);
-      if (newAlert.is_attack) {
-        setStats((prev) => ({
-          ...prev,
-          total_attacks: prev.total_attacks + 1,
-          active_threats: prev.active_threats + 1,
-          critical_alerts: newAlert.severity === 'CRITICAL' ? prev.critical_alerts + 1 : prev.critical_alerts,
-        }));
-      }
-    });
+  // Only display actual attack predictions.
+  if (newAlert.is_attack !== true) {
+    return;
+  }
+
+  setAlerts((prev) => [newAlert, ...prev].slice(0, 20));
+
+  // Refresh statistics from the database instead of
+  // manually incrementing potentially inaccurate values.
+  fetchData();
+});
 
     socket.connect();
     return () => {

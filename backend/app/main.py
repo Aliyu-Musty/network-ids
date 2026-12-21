@@ -2,17 +2,22 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 import logging
+import uuid
+from datetime import datetime, timezone
+from sqlalchemy import text, update
 
 from app.core.config import settings
 from app.core.database import engine, Base, AsyncSessionLocal
 from app.api.v1 import auth, alerts, traffic, websocket
 from app.models.traffic import TrafficLog
 from app.models.alert import AttackAlert
+from app.models.session import MonitoringSession
 from app.services.sniffer import sniffer_service
 from app.api.v1.websocket import manager
 
 logger = logging.getLogger(__name__)
 _main_loop = None
+_current_session_id = None
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -45,6 +50,7 @@ async def _persist_packet(pkt_meta: dict):
                 protocol=pkt_meta["protocol"],
                 packet_length=pkt_meta["packet_length"],
                 classification="BENIGN",
+                session_id=_current_session_id,
             )
             session.add(log_entry)
             await session.commit()
@@ -67,9 +73,28 @@ async def _persist_and_broadcast_alert(alert_data: dict):
                     protocol=str(alert_data.get("protocol", "TCP")),
                     packet_count=int(alert_data.get("packet_count", 1)),
                     description=alert_data.get("description"),
+                    session_id=_current_session_id,
                 )
                 session.add(alert_entry)
                 await session.commit()
+                await session.refresh(alert_entry)
+                ts = alert_entry.timestamp
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                else:
+                    ts = ts.astimezone(timezone.utc)
+                alert_data = {
+                    **alert_data,
+                    "id": alert_entry.id,
+                    "session_id": _current_session_id,
+                    "timestamp": ts.isoformat(),
+                }
+        elif "timestamp" not in alert_data:
+            alert_data = {
+                **alert_data,
+                "session_id": _current_session_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
         await manager.broadcast(alert_data)
     except Exception as e:
         logger.error(f"Error persisting/broadcasting alert: {e}")
@@ -86,22 +111,53 @@ def handle_sniffer_alert(alert_data: dict):
 
 @app.on_event("startup")
 async def startup_event():
-    global _main_loop
+    global _main_loop, _current_session_id
     _main_loop = asyncio.get_running_loop()
 
-    # Create DB tables
+    # Create DB tables & non-destructively add session_id columns if missing
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text(
+            "ALTER TABLE traffic_logs ADD COLUMN IF NOT EXISTS session_id INTEGER REFERENCES monitoring_sessions(id)"
+        ))
+        await conn.execute(text(
+            "ALTER TABLE attack_alerts ADD COLUMN IF NOT EXISTS session_id INTEGER REFERENCES monitoring_sessions(id)"
+        ))
+
+    # Close any previous active sessions and start a new monitoring session
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(MonitoringSession)
+            .where(MonitoringSession.is_active == True)
+            .values(is_active=False, ended_at=datetime.utcnow())
+        )
+        new_session = MonitoringSession(session_uuid=str(uuid.uuid4()), is_active=True)
+        session.add(new_session)
+        await session.commit()
+        await session.refresh(new_session)
+        _current_session_id = new_session.id
+        app.state.current_session_id = new_session.id
 
     # Register sniffer callbacks and start packet capture
     sniffer_service.register_packet_callback(handle_sniffer_packet)
     sniffer_service.register_callback(handle_sniffer_alert)
     sniffer_service.start()
-    print("Application startup complete. Ready for real-time traffic detection.")
+    print(f"Application startup complete. Monitoring session {_current_session_id} active.")
 
 @app.on_event("shutdown")
 async def shutdown_event():
     sniffer_service.stop()
+    if _current_session_id is not None:
+        try:
+            async with AsyncSessionLocal() as session:
+                await session.execute(
+                    update(MonitoringSession)
+                    .where(MonitoringSession.id == _current_session_id)
+                    .values(is_active=False, ended_at=datetime.utcnow())
+                )
+                await session.commit()
+        except Exception as e:
+            logger.error(f"Error closing monitoring session: {e}")
     print("Application shutdown complete.")
 
 @app.get("/")

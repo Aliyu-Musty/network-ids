@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta
-from typing import List
+from datetime import datetime, timedelta, timezone
+from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func
@@ -8,27 +8,62 @@ from sqlalchemy.future import select
 from app.core.database import get_db
 from app.models.alert import AttackAlert
 from app.models.traffic import TrafficLog
+from app.models.session import MonitoringSession
 from app.schemas.traffic import SystemStats, TrafficHistoryPoint
 
 router = APIRouter()
 
+async def _resolve_session_id(db: AsyncSession, session_id: Optional[int]) -> Optional[int]:
+    if session_id is not None:
+        return session_id
+    return await db.scalar(
+        select(MonitoringSession.id)
+        .where(MonitoringSession.is_active == True)
+        .order_by(MonitoringSession.started_at.desc())
+        .limit(1)
+    )
+
 @router.get("/stats", response_model=SystemStats)
-async def get_system_stats(db: AsyncSession = Depends(get_db)):
-    # Total Attacks
-    attacks_count = await db.scalar(select(func.count(AttackAlert.id))) or 0
-    # Critical Alerts
-    critical_count = await db.scalar(
-        select(func.count(AttackAlert.id)).where(AttackAlert.severity == "CRITICAL")
+async def get_system_stats(
+    session_id: Optional[int] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    active_session_id = await _resolve_session_id(db, session_id)
+    if active_session_id is None:
+        return {
+            "session_id": None,
+            "total_packets": 0,
+            "total_attacks": 0,
+            "critical_alerts": 0,
+            "active_threats": 0,
+        }
+
+    # Total Attacks in current session
+    attacks_count = await db.scalar(
+        select(func.count(AttackAlert.id)).where(AttackAlert.session_id == active_session_id)
     ) or 0
-    # Total Packets
-    traffic_count = await db.scalar(select(func.count(TrafficLog.id))) or 0
-    # Active Threats: actual attack alerts detected in the last 5 minutes
+    # Critical Alerts in current session
+    critical_count = await db.scalar(
+        select(func.count(AttackAlert.id)).where(
+            AttackAlert.session_id == active_session_id,
+            AttackAlert.severity == "CRITICAL",
+        )
+    ) or 0
+    # Total Packets in current session
+    traffic_count = await db.scalar(
+        select(func.count(TrafficLog.id)).where(TrafficLog.session_id == active_session_id)
+    ) or 0
+    # Active Threats in current session (last 5 minutes)
     active_window = datetime.utcnow() - timedelta(minutes=5)
     active_threats_count = await db.scalar(
-        select(func.count(AttackAlert.id)).where(AttackAlert.timestamp >= active_window)
+        select(func.count(AttackAlert.id)).where(
+            AttackAlert.session_id == active_session_id,
+            AttackAlert.timestamp >= active_window,
+        )
     ) or 0
 
     return {
+        "session_id": active_session_id,
         "total_packets": traffic_count,
         "total_attacks": attacks_count,
         "critical_alerts": critical_count,
@@ -39,23 +74,38 @@ async def get_system_stats(db: AsyncSession = Depends(get_db)):
 async def get_traffic_history(
     minutes: int = Query(default=60, ge=5, le=1440),
     interval_minutes: int = Query(default=5, ge=1, le=60),
+    session_id: Optional[int] = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ):
+    active_session_id = await _resolve_session_id(db, session_id)
+    if active_session_id is None:
+        return []
+
     since = datetime.utcnow() - timedelta(minutes=minutes)
 
     traffic_result = await db.execute(
-        select(TrafficLog.timestamp).where(TrafficLog.timestamp >= since)
+        select(TrafficLog.timestamp).where(
+            TrafficLog.session_id == active_session_id,
+            TrafficLog.timestamp >= since,
+        )
     )
     attack_result = await db.execute(
-        select(AttackAlert.timestamp).where(AttackAlert.timestamp >= since)
+        select(AttackAlert.timestamp).where(
+            AttackAlert.session_id == active_session_id,
+            AttackAlert.timestamp >= since,
+        )
     )
 
     buckets = {}
 
     def _bucket_key(ts: datetime) -> str:
+        if ts.tzinfo is not None:
+            ts = ts.astimezone(timezone.utc)
+        else:
+            ts = ts.replace(tzinfo=timezone.utc)
         floored_minute = (ts.minute // interval_minutes) * interval_minutes
         bucket_dt = ts.replace(minute=floored_minute, second=0, microsecond=0)
-        return bucket_dt.strftime("%H:%M")
+        return bucket_dt.isoformat()
 
     for (ts,) in traffic_result.all():
         if ts is not None:
@@ -75,3 +125,53 @@ async def get_traffic_history(
         {"time": key, "packets": counts["packets"], "attacks": counts["attacks"]}
         for key, counts in sorted(buckets.items())
     ]
+
+@router.get("/analytics")
+async def get_traffic_analytics(
+    minutes: int = Query(default=60, ge=5, le=1440),
+    interval_minutes: int = Query(default=5, ge=1, le=60),
+    session_id: Optional[int] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    active_session_id = await _resolve_session_id(db, session_id)
+    if active_session_id is None:
+        return {
+            "history": [],
+            "attack_types": [],
+            "severity_counts": [],
+            "top_source_ips": [],
+        }
+
+    history = await get_traffic_history(
+        minutes=minutes,
+        interval_minutes=interval_minutes,
+        session_id=active_session_id,
+        db=db,
+    )
+
+    atk_rows = await db.execute(
+        select(AttackAlert.attack_type, func.count(AttackAlert.id))
+        .where(AttackAlert.session_id == active_session_id)
+        .group_by(AttackAlert.attack_type)
+        .order_by(func.count(AttackAlert.id).desc())
+    )
+    sev_rows = await db.execute(
+        select(AttackAlert.severity, func.count(AttackAlert.id))
+        .where(AttackAlert.session_id == active_session_id)
+        .group_by(AttackAlert.severity)
+        .order_by(func.count(AttackAlert.id).desc())
+    )
+    ip_rows = await db.execute(
+        select(AttackAlert.src_ip, func.count(AttackAlert.id))
+        .where(AttackAlert.session_id == active_session_id)
+        .group_by(AttackAlert.src_ip)
+        .order_by(func.count(AttackAlert.id).desc())
+        .limit(10)
+    )
+
+    return {
+        "history": history,
+        "attack_types": [{"name": r[0], "count": r[1]} for r in atk_rows.all()],
+        "severity_counts": [{"name": r[0], "count": r[1]} for r in sev_rows.all()],
+        "top_source_ips": [{"ip": r[0], "count": r[1]} for r in ip_rows.all()],
+    }
