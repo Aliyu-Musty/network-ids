@@ -14,6 +14,16 @@ class DetectionEngine:
     def __init__(self):
         self.predictor = IntrusionPredictor()
         self.extractor = FlowFeatureExtractor()
+        self.confidence_threshold = 0.75
+
+    def _apply_threshold(self, prediction: dict) -> dict:
+        if prediction.get("is_attack") and prediction.get("confidence", 0.0) < self.confidence_threshold:
+            return {
+                **prediction,
+                "is_attack": False,
+                "severity": "NORMAL",
+            }
+        return prediction
 
     def process_packet(self, packet):
         """
@@ -22,7 +32,7 @@ class DetectionEngine:
         """
         metadata, features = self.extractor.process_packet(packet)
         if metadata and features:
-            prediction = self.predictor.predict(features)
+            prediction = self._apply_threshold(self.predictor.predict(features))
             return {
                 **metadata,
                 **prediction
@@ -33,7 +43,7 @@ class DetectionEngine:
         """Classifies any idle flows that have timed out."""
         alerts = []
         for metadata, features in self.extractor.flush_expired_flows():
-            prediction = self.predictor.predict(features)
+            prediction = self._apply_threshold(self.predictor.predict(features))
             alerts.append({
                 **metadata,
                 **prediction

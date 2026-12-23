@@ -1,16 +1,49 @@
-import React, { useState } from 'react';
-import { Sliders, Save, Cpu, HardDrive } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Sliders, Save } from 'lucide-react';
+import api from '../services/api';
 
 const Settings = () => {
-  const [interfaceName, setInterfaceName] = useState('Wi-Fi (Default)');
+  const [interfaceName, setInterfaceName] = useState('');
   const [threshold, setThreshold] = useState(0.75);
-  const [autoBlock, setAutoBlock] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState(null);
 
-  const handleSave = (e) => {
+  useEffect(() => {
+    const loadSettings = async () => {
+      try {
+        const res = await api.get('/traffic/settings');
+        setInterfaceName(res.data.interface ?? '');
+        setThreshold(res.data.confidence_threshold ?? 0.75);
+      } catch (err) {
+        console.error('Failed to load settings:', err);
+        setStatusMessage({ type: 'error', text: 'Failed to load saved settings.' });
+      } finally {
+        setLoading(false);
+      }
+    };
+    loadSettings();
+  }, []);
+
+  const handleSave = async (e) => {
     e.preventDefault();
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    setSaving(true);
+    setStatusMessage(null);
+    try {
+      const res = await api.put('/traffic/settings', {
+        interface: interfaceName,
+        confidence_threshold: threshold,
+      });
+      setInterfaceName(res.data.interface ?? '');
+      setThreshold(res.data.confidence_threshold ?? threshold);
+      setStatusMessage({ type: 'success', text: 'Configuration successfully updated.' });
+    } catch (err) {
+      console.error('Failed to save settings:', err);
+      const detail = err.response?.data?.detail || 'Failed to save configuration.';
+      setStatusMessage({ type: 'error', text: detail });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -31,8 +64,10 @@ const Settings = () => {
           <input
             type="text"
             value={interfaceName}
+            disabled={loading}
             onChange={(e) => setInterfaceName(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-4 py-2.5 text-sm text-slate-200 focus:outline-none focus:border-indigo-500"
+            placeholder="Leave empty for default interface"
+            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-4 py-2.5 text-sm text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
           />
           <p className="text-xs text-slate-500 mt-1">Leave empty to allow Scapy to listen on default active network adapter.</p>
         </div>
@@ -49,38 +84,33 @@ const Settings = () => {
             max="0.99"
             step="0.01"
             value={threshold}
+            disabled={loading}
             onChange={(e) => setThreshold(parseFloat(e.target.value))}
             className="w-full accent-indigo-500"
           />
           <p className="text-xs text-slate-500 mt-1">Only predictions with confidence above this value trigger security alerts.</p>
         </div>
 
-        <div className="flex items-center space-x-3 pt-2">
-          <input
-            type="checkbox"
-            id="autoblock"
-            checked={autoBlock}
-            onChange={(e) => setAutoBlock(e.target.checked)}
-            className="rounded bg-slate-950 border-slate-800 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
-          />
-          <label htmlFor="autoblock" className="text-sm text-slate-300">
-            Enable Experimental Automated IP Firewall Blocking for Critical Severity
-          </label>
-        </div>
-
-        {saved && (
-          <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-400 text-sm">
-            Configuration successfully updated.
+        {statusMessage && (
+          <div
+            className={`p-3 rounded-lg text-sm border ${
+              statusMessage.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                : 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+            }`}
+          >
+            {statusMessage.text}
           </div>
         )}
 
         <div className="pt-4 border-t border-slate-800">
           <button
             type="submit"
-            className="flex items-center space-x-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition shadow-lg shadow-indigo-600/30"
+            disabled={loading || saving}
+            className="flex items-center space-x-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium px-5 py-2.5 rounded-lg text-sm transition shadow-lg shadow-indigo-600/30"
           >
             <Save className="h-4 w-4" />
-            <span>Save Preferences</span>
+            <span>{saving ? 'Saving...' : 'Save Preferences'}</span>
           </button>
         </div>
       </form>

@@ -19,16 +19,18 @@ const Dashboard = () => {
   const [chartData, setChartData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [snifferRunning, setSnifferRunning] = useState(false);
 
   useEffect(() => {
     // Fetch stats, traffic history, and recent alerts
     const fetchData = async () => {
       try {
         setError(null);
-        const [statsRes, historyRes, alertsRes] = await Promise.all([
+        const [statsRes, historyRes, alertsRes, statusRes] = await Promise.all([
           api.get('/traffic/stats'),
           api.get('/traffic/history'),
           api.get('/alerts/?limit=10&current_session_only=true'),
+          api.get('/traffic/sniffer/status'),
         ]);
         setStats(statsRes.data);
         setChartData(
@@ -38,6 +40,7 @@ const Dashboard = () => {
           }))
         );
         setAlerts(alertsRes.data);
+        setSnifferRunning(Boolean(statusRes.data?.is_running));
       } catch (err) {
         console.error('Failed to load dashboard data:', err);
         setError('Failed to load live dashboard data.');
@@ -70,6 +73,16 @@ const Dashboard = () => {
     };
   }, []);
 
+  const handleToggleSniffer = async () => {
+    try {
+      const endpoint = snifferRunning ? '/traffic/sniffer/stop' : '/traffic/sniffer/start';
+      const res = await api.post(endpoint);
+      setSnifferRunning(Boolean(res.data?.is_running));
+    } catch (err) {
+      console.error('Failed to toggle sniffer:', err);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Banner */}
@@ -85,9 +98,21 @@ const Dashboard = () => {
           <p className="text-sm text-slate-400">Scapy packet sniffer and XGBoost classification active.</p>
         </div>
 
-        <div className="flex items-center space-x-2 text-xs font-mono bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300">
-          <Radio className="h-4 w-4 text-emerald-400 animate-pulse" />
-          <span>LISTENING ON ALL INTERFACES</span>
+        <div className="flex items-center space-x-3">
+          <button
+            onClick={handleToggleSniffer}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition border ${
+              snifferRunning
+                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
+                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+            }`}
+          >
+            {snifferRunning ? 'Stop Monitoring' : 'Start Monitoring'}
+          </button>
+          <div className="flex items-center space-x-2 text-xs font-mono bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300">
+            <Radio className={`h-4 w-4 ${snifferRunning ? 'text-emerald-400 animate-pulse' : 'text-slate-500'}`} />
+            <span>{snifferRunning ? 'LISTENING ON ALL INTERFACES' : 'MONITORING PAUSED'}</span>
+          </div>
         </div>
       </div>
 

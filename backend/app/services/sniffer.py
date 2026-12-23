@@ -51,12 +51,14 @@ class NetworkSniffer:
         try:
             from scapy.all import sniff
             print(f"Starting Scapy packet capture on interface: {self.interface or 'default'}...")
-            sniff(
-                iface=self.interface,
-                prn=self._packet_handler,
-                store=False,
-                stop_filter=lambda x: not self.is_running
-            )
+            while self.is_running:
+                sniff(
+                    iface=self.interface,
+                    prn=self._packet_handler,
+                    store=False,
+                    timeout=2,
+                    stop_filter=lambda x: not self.is_running
+                )
         except Exception as e:
             logger.error(f"Failed to start sniffer: {e}")
             self.is_running = False

@@ -1,17 +1,40 @@
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.security import OAuth2PasswordBearer
+from jose import JWTError, jwt
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func
 from sqlalchemy.future import select
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.alert import AttackAlert
 from app.models.traffic import TrafficLog
 from app.models.session import MonitoringSession
 from app.schemas.traffic import SystemStats, TrafficHistoryPoint
+from app.services.sniffer import sniffer_service
+from app.services.detector import detection_engine
 
 router = APIRouter()
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
+
+
+def get_current_user(token: str = Depends(oauth2_scheme)) -> str:
+    try:
+        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.ALGORITHM])
+        subject = payload.get("sub")
+        if not subject:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+        return subject
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
+
+
+class SettingsPayload(BaseModel):
+    interface: Optional[str] = ""
+    confidence_threshold: float = Field(default=0.75, ge=0.5, le=0.99)
 
 async def _resolve_session_id(db: AsyncSession, session_id: Optional[int]) -> Optional[int]:
     if session_id is not None:
@@ -174,4 +197,46 @@ async def get_traffic_analytics(
         "attack_types": [{"name": r[0], "count": r[1]} for r in atk_rows.all()],
         "severity_counts": [{"name": r[0], "count": r[1]} for r in sev_rows.all()],
         "top_source_ips": [{"ip": r[0], "count": r[1]} for r in ip_rows.all()],
+    }
+
+@router.get("/sniffer/status")
+async def get_sniffer_status():
+    return {"is_running": sniffer_service.is_running}
+
+@router.post("/sniffer/start")
+async def start_sniffer():
+    sniffer_service.start()
+    return {"is_running": sniffer_service.is_running}
+
+@router.post("/sniffer/stop")
+async def stop_sniffer():
+    sniffer_service.stop()
+    return {"is_running": sniffer_service.is_running}
+
+@router.get("/settings")
+async def get_settings(_user: str = Depends(get_current_user)):
+    return {
+        "interface": sniffer_service.interface or "",
+        "confidence_threshold": detection_engine.confidence_threshold,
+    }
+
+@router.put("/settings")
+async def update_settings(payload: SettingsPayload, _user: str = Depends(get_current_user)):
+    new_iface = payload.interface.strip() if payload.interface else ""
+    target_iface = new_iface or None
+
+    detection_engine.confidence_threshold = payload.confidence_threshold
+
+    if target_iface != sniffer_service.interface:
+        was_running = sniffer_service.is_running
+        if was_running:
+            sniffer_service.stop()
+        sniffer_service.interface = target_iface
+        if was_running:
+            sniffer_service.start()
+
+    return {
+        "interface": sniffer_service.interface or "",
+        "confidence_threshold": detection_engine.confidence_threshold,
+        "is_running": sniffer_service.is_running,
     }
